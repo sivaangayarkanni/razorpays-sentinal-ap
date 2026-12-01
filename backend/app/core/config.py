@@ -1,5 +1,7 @@
 """Application settings loaded from environment variables."""
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -47,22 +49,48 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://localhost:3001,https://sentinel-ap.vercel.app"
 
     def model_post_init(self, __context) -> None:
-        """Normalize Render/Heroku-style postgres URLs for asyncpg + sync drivers."""
+        """Normalize Render/Heroku/Neon-style postgres URLs for asyncpg + sync drivers."""
         url = self.database_url
         if url.startswith("postgres://"):
             url = "postgresql://" + url[len("postgres://") :]
         if url.startswith("postgresql://") and "+asyncpg" not in url:
-            object.__setattr__(self, "database_url", url.replace("postgresql://", "postgresql+asyncpg://", 1))
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+        if url.startswith("postgresql+asyncpg://"):
+            parts = urlsplit(url)
+            if parts.query:
+                query_params = []
+                has_ssl = False
+                sslmode_val = None
+                for k, v in parse_qsl(parts.query, keep_blank_values=True):
+                    if k == "channel_binding":
+                        continue
+                    if k == "sslmode":
+                        sslmode_val = v
+                        continue
+                    if k == "ssl":
+                        has_ssl = True
+                    query_params.append((k, v))
+                if sslmode_val and not has_ssl:
+                    ssl_map = {
+                        "require": "require",
+                        "verify-ca": "require",
+                        "verify-full": "require",
+                        "prefer": "prefer",
+                        "allow": "allow",
+                        "disable": "disable",
+                    }
+                    query_params.append(("ssl", ssl_map.get(sslmode_val, "require")))
+                url = urlunsplit(parts._replace(query=urlencode(query_params)))
+
+        object.__setattr__(self, "database_url", url)
+
         sync = self.database_url_sync
         if sync.startswith("postgres://"):
-            object.__setattr__(self, "database_url_sync", "postgresql://" + sync[len("postgres://") :])
-        # If sync not set separately and async was rewritten, keep sync without asyncpg
-        if self.database_url_sync.startswith("postgresql+asyncpg://"):
-            object.__setattr__(
-                self,
-                "database_url_sync",
-                self.database_url_sync.replace("postgresql+asyncpg://", "postgresql://", 1),
-            )
+            sync = "postgresql://" + sync[len("postgres://") :]
+        if sync.startswith("postgresql+asyncpg://"):
+            sync = sync.replace("postgresql+asyncpg://", "postgresql://", 1)
+        object.__setattr__(self, "database_url_sync", sync)
 
     @property
     def cors_origin_list(self) -> list[str]:
