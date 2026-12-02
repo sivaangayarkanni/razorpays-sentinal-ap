@@ -13,6 +13,20 @@ import {
   type IntentResult,
 } from "@/lib/api";
 
+// crypto.randomUUID only exists on HTTPS/localhost; fall back to getRandomValues on plain HTTP.
+function newIdempotencyKey(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  const b = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === "function") c.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+
 type Case = { label: string; amountRupees: number; sku: string; currency: string; description: string };
 
 const CASES: Case[] = [
@@ -165,7 +179,7 @@ function PayInner({ token }: { token: string }) {
           sku: paySku,
           description: rounds > 1 ? `${payDescription} #${i + 1}` : payDescription,
         };
-        last = await api.createIntent(apiKey, body, crypto.randomUUID());
+        last = await api.createIntent(apiKey, body, newIdempotencyKey());
       }
       if (!last) return;
       setIntent(last);
